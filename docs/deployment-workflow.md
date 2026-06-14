@@ -5,6 +5,8 @@
 
 This document describes how a change moves from a developer's laptop to production, the GitHub Actions wiring that makes it work, and the controls applied at each gate.
 
+> **In plain English.** This is the "how a change safely reaches customers" story. Nobody edits the live system by hand. An engineer proposes a change; an automated robot shows exactly what would change and checks it against safety rules; a colleague reviews and approves it; then the same change is rolled out automatically to the test area, then the rehearsal area, and finally — only after a human gives explicit approval — to the live (production) area. Unfamiliar terms are defined in the [Glossary](../README.md#9-glossary-plain-english).
+
 ---
 
 ## 1. Design principles

@@ -3,6 +3,8 @@
 > Topics covered: **9 Secret management**, **11 AWS authentication (deep dive)**.
 > Deliverable covered: **5 Security model**.
 
+> **In plain English.** This document is about locks, keys, and the security camera log. We never leave a permanent master key lying around. Instead, every automated job and every person is handed a temporary key that stops working after a short time, only opens the specific doors they are allowed through, and is recorded on camera so we can always answer "who did what, where, and when." It also explains where we store sensitive values (like database passwords) and how we keep the whole estate within the rules. Unfamiliar terms are defined in the [Glossary](../README.md#9-glossary-plain-english).
+
 The security posture is built on three principles:
 
 1. **No long-lived AWS credentials anywhere.** GitHub Actions assumes IAM roles via OIDC. Humans assume IAM Identity Center permission sets via SSO.

@@ -5,6 +5,8 @@
 
 This document covers Day-2: how modules are released and upgraded, how production is changed under duress, and how drift is found and fixed.
 
+> **In plain English.** "Day-1" is building something; "Day-2" is everything that comes after — keeping it running well. This covers three things: how we safely ship improvements to the shared building blocks every team reuses; what we do during an emergency (for example, a 2 a.m. outage) so engineers can act fast without losing the audit trail; and how we detect when someone has changed something by hand so the real world no longer matches our records ("drift"), and how we put it back in order. Unfamiliar terms are defined in the [Glossary](../README.md#9-glossary-plain-english).
+
 ---
 
 ## 1. Module lifecycle (Topics 4 and 5)

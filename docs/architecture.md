@@ -3,6 +3,8 @@
 > Topics covered: **1 Repository strategy**, **2 Repository structure**, **8 State management**, **11 AWS authentication (overview)**, **12 Account provisioning**.
 > Deliverables covered: **1 Architecture diagram**, **2 Repository structure**.
 
+> **In plain English.** Think of AWS as a very large, secure office building. Each Business Unit (a product team or department) gets its own set of locked offices — one for experimenting (Dev), one for rehearsal (Staging), and one for real customers (Prod) — so a mistake by one team can never damage another's. This document explains how we lay out those offices, where we keep the master blueprints (our code repositories), how new offices are created automatically when a new team joins, and how the keys are kept safe. Unfamiliar terms are defined in the [Glossary](../README.md#9-glossary-plain-english).
+
 ---
 
 ## 1. Goals and constraints

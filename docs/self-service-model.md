@@ -5,6 +5,8 @@
 
 This document describes how application teams provision and manage infrastructure on top of the platform without being Terraform experts.
 
+> **In plain English.** This is about making cloud infrastructure as easy as ordering from a menu instead of cooking from scratch. An app developer who is not a cloud expert fills in a short form — "I need a web service called payments" — and the platform generates all the correct, secure setup for them behind the scenes. Experts can still customise things when they need to, but the common cases are fast, safe, and consistent by default. Unfamiliar terms are defined in the [Glossary](../README.md#9-glossary-plain-english).
+
 ---
 
 ## 1. Principles
