@@ -73,10 +73,12 @@ jobs:
         id: account
         run: |
           ./scripts/resolve-role.sh "${{ matrix.component.path }}" >> "$GITHUB_OUTPUT"
-        # outputs: role_arn, region
+        # outputs: role_arn, region, kms_key_arn (the account's tfstate CMK)
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        # Third-party actions are pinned to an immutable commit SHA (supply-chain
+        # hardening), with the human-readable tag in a trailing comment.
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
         with:
           role-to-assume: ${{ steps.account.outputs.role_arn }}
           aws-region: ${{ steps.account.outputs.region }}
@@ -101,14 +103,29 @@ jobs:
           tfsec ${{ matrix.component.path }}
           checkov -d ${{ matrix.component.path }} --quiet
 
-      - name: Upload plan artifact
+      - name: Encrypt plan before upload
+        # A Terraform plan can contain sensitive values (resource attributes,
+        # data-source reads). We never upload it in cleartext. Envelope
+        # encryption: one data key from the account's tfstate KMS CMK; the
+        # encrypted data key travels alongside the ciphertext.
+        run: |
+          cd "${{ matrix.component.path }}"
+          tar czf plan.bundle plan.tfplan plan.json plan.txt
+          DK=$(aws kms generate-data-key \
+                 --key-id "${{ steps.account.outputs.kms_key_arn }}" \
+                 --key-spec AES_256 --output json)
+          echo "$DK" | jq -r .Plaintext     | base64 -d > dk.bin
+          echo "$DK" | jq -r .CiphertextBlob          > dk.enc
+          openssl enc -aes-256-cbc -pbkdf2 -pass file:dk.bin -in plan.bundle -out plan.bundle.enc
+          shred -u dk.bin plan.bundle plan.tfplan plan.json plan.txt
+
+      - name: Upload encrypted plan artifact
         uses: actions/upload-artifact@v4
         with:
           name: plan-${{ matrix.component.id }}-${{ github.sha }}
           path: |
-            ${{ matrix.component.path }}/plan.tfplan
-            ${{ matrix.component.path }}/plan.json
-            ${{ matrix.component.path }}/plan.txt
+            ${{ matrix.component.path }}/plan.bundle.enc
+            ${{ matrix.component.path }}/dk.enc
           retention-days: 7
 
       - name: Sticky PR comment
@@ -122,10 +139,11 @@ jobs:
 Key points:
 
 - **OIDC** via `permissions: id-token: write` and `aws-actions/configure-aws-credentials`.
+- **Third-party actions are SHA-pinned** (not floating tags) to prevent a compromised upstream tag from injecting code into a privileged job. Our own first-party actions/workflows use the `@v3` floating major.
 - **Per-component matrix** built from `changed-paths` output, parallelized but capped at 20 concurrent (configurable).
-- **Plan artifact retained 7 days** so apply can reuse it without replanning.
+- **Plans are encrypted before upload** (envelope encryption with the account's tfstate KMS CMK) because a plan can contain sensitive values; the artifact is retained 7 days so apply can reuse it.
 - **OPA + tfsec + checkov** gate the plan; failures bubble up.
-- **Sticky comment per component** keeps PR readable.
+- **Sticky comment per component** keeps PR readable. Note: the comment shows the human-readable `plan.txt` summary; the machine-readable `plan.tfplan`/`plan.json` only ever exist encrypted in the artifact.
 
 ---
 
@@ -181,7 +199,7 @@ jobs:
         run: ./scripts/resolve-role.sh "${{ inputs.working_directory }}" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
         with:
           role-to-assume: ${{ steps.account.outputs.role_arn }}
           aws-region: ${{ inputs.region }}
@@ -191,6 +209,19 @@ jobs:
         if: ${{ inputs.plan_artifact != '' }}
         uses: actions/download-artifact@v4
         with: { name: ${{ inputs.plan_artifact }}, path: ${{ inputs.working_directory }} }
+
+      - name: Decrypt plan bundle (if downloaded)
+        if: ${{ inputs.plan_artifact != '' }}
+        run: |
+          cd "${{ inputs.working_directory }}"
+          if [[ -f plan.bundle.enc ]]; then
+            aws kms decrypt \
+              --ciphertext-blob fileb://<(base64 -d dk.enc) \
+              --query Plaintext --output text | base64 -d > dk.bin
+            openssl enc -d -aes-256-cbc -pbkdf2 -pass file:dk.bin -in plan.bundle.enc -out plan.bundle
+            tar xzf plan.bundle
+            shred -u dk.bin plan.bundle plan.bundle.enc dk.enc
+          fi
 
       - name: Re-plan if no artifact or stale
         id: replan
@@ -265,7 +296,7 @@ jobs:
         run: ./scripts/resolve-role.sh "${{ inputs.working_directory }}" >> "$GITHUB_OUTPUT"
 
       - name: Configure AWS credentials (OIDC)
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@e3dd6a429d7300a6a4c196c26e071d42e0343502 # v4.0.2
         with:
           role-to-assume: ${{ steps.account.outputs.role_arn }}
           aws-region: ${{ steps.account.outputs.region }}
@@ -492,7 +523,17 @@ jobs:
 
 ---
 
-## 6. Why so few workflows
+## 6. Action pinning and supply-chain hygiene
+
+A reusable workflow runs with privileged permissions (`id-token: write`), so a compromised dependency is a direct path to AWS. We harden the supply chain:
+
+- **All third-party actions are pinned to a full commit SHA**, with the human-readable version in a trailing comment, e.g. `uses: aws-actions/configure-aws-credentials@e3dd6a4...02 # v4.0.2`. A moving tag like `@v4` can be re-pointed by an upstream maintainer (or attacker) at malicious code; a SHA cannot. This applies to `actions/checkout`, `actions/upload-artifact`, `actions/download-artifact`, `hashicorp/setup-terraform`, `gruntwork-io/terragrunt-action`, `softprops/action-gh-release`, etc. (shown unpinned elsewhere in this file only for readability).
+- **First-party actions/workflows** (`org/platform-workflows/...`) use the `@v3` floating major, because we control that repo and its release process.
+- **Dependabot/Renovate** keeps the pinned SHAs current via PRs, so pinning does not mean going stale.
+- **`permissions:` is least-privilege per workflow** and defaults to `contents: read`; `id-token: write` is granted only in jobs that actually call AWS.
+- **Plans are encrypted at rest in artifacts** (see §1) so a leaked artifact does not leak infrastructure detail.
+
+## 7. Why so few workflows
 
 We deliberately resist the pull to add per-BU or per-env workflow files. Reasons:
 
@@ -508,7 +549,7 @@ Trade-offs we accepted:
 
 ---
 
-## 7. Cross-references
+## 8. Cross-references
 
 - Sequence diagram of the flow: [../diagrams/deployment-workflow.md](../diagrams/deployment-workflow.md)
 - OIDC trust mechanics referenced by `configure-aws-credentials`: [../docs/security-model.md §2](../docs/security-model.md)

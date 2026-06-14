@@ -94,7 +94,12 @@ Permissions are layered:
 
 ### Plan vs apply separation
 
-Plans run on PRs from forks too (low risk because `gha-deployer-readonly` is read-only). Applies only run from `push: main` and require the GitHub Environment to be present, which itself requires approval. The two roles have different ARNs and different trust policies, so even a stolen plan token cannot apply.
+The two roles have different ARNs and different trust policies, so even a stolen plan token cannot apply:
+
+- **Plan** runs on the `pull_request` event using `gha-deployer-readonly`. This is a read-only role, so the blast radius of a leaked plan-time token is limited to information disclosure, not change.
+- **Apply** runs only on `push` to `main`, inside a GitHub Environment (`<env>-<bu>`) whose trust policy requires the `environment` OIDC claim — and prod environments require human approval before the job can even start.
+
+**A note on forks.** This is an internal enterprise monorepo: contributors push branches within `org/tg-live`, they do not open PRs from personal forks. That matters for OIDC, because GitHub deliberately does **not** issue an OIDC token (`id-token`) to a workflow triggered by a `pull_request` from a fork, and never exposes repo/environment secrets to it. So even if a fork-based PR were opened, it could not assume *any* AWS role — not even the read-only plan role. We do not use `pull_request_target` (the event that would re-introduce this risk) anywhere. Net effect: fork PRs are inert from an AWS-access standpoint by design.
 
 ### App-team scoping
 
@@ -190,7 +195,12 @@ Mandatory SCPs at the `Workloads` OU level (cannot be bypassed even by account a
 - All security groups must not allow `0.0.0.0/0` on ports other than 80/443.
 - Tagging policy compliance: every resource carries `bu`, `env`, `owner`, `cost-center`, `data-classification`.
 
-OPA findings are gating; an exception process (label `opa-exception-approved` plus security review comment) is documented but used sparingly.
+OPA findings are gating. A narrow exception process exists but is deliberately high-friction and fully audited:
+
+- An exception requires the `opa-exception-approved` label **and** an explicit approving review comment from `@org/security-team` on that PR — engineers cannot self-approve.
+- Each exception names the specific policy waived, the reason, and an expiry date; the granting comment and label are preserved in the PR history (immutable audit trail).
+- A weekly job enumerates all merged PRs that carried the label and posts the list to the security channel for review, and flags any exception that was meant to be temporary but whose underlying finding still exists past its expiry.
+- Exceptions are tracked as a KPI (see [operational-model.md §6](operational-model.md)); a rising count is treated as a signal that a policy or a golden path needs to change, not that the gate should be loosened.
 
 ### Tagging and cost allocation
 
@@ -219,7 +229,9 @@ The wrapper modules in `platform-modules` set these from inputs and merge user-s
 | --- | --- |
 | Stolen GitHub PAT | We don't use PATs for AWS. OIDC tokens are short-lived and signed. |
 | Malicious PR adding inline workflow that assumes apply role | `job_workflow_ref` condition pins the calling workflow to platform-owned ref; inline workflow assume-role fails. |
-| Forked repo PR exfiltrating prod role | Plan role only runs on PRs; apply role's `sub` requires GitHub Environment, which forks cannot trigger. |
+| Forked repo PR exfiltrating prod role | Plan role only runs on PRs; apply role's `sub` requires GitHub Environment, which forks cannot trigger. GitHub also withholds OIDC tokens from fork PRs, and we never use `pull_request_target`. |
+| Compromised third-party GitHub Action | All third-party actions pinned to a commit SHA (not a movable tag); Renovate updates them via reviewed PRs. Privileged `id-token: write` granted only to jobs that need it. |
+| Leaked Terraform plan artifact | Plans are envelope-encrypted with the account's tfstate KMS CMK before upload; the artifact is useless without `kms:Decrypt` in that account. |
 | Compromised app-team CI exfiltrating BU's prod | App-team role's permissions boundary restricts to its blueprint resources only; cannot read other workloads. |
 | Insider with platform admin keys | Org SCP denies key creation; CloudTrail org trail is immutable. Platform admin actions outside business hours alert. |
 | State file leak | Encrypted with per-account KMS CMK; bucket policy denies any principal outside the account. |
